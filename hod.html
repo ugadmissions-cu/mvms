@@ -15,29 +15,30 @@
 <script>
 'use strict';
 (() => {
-  const app = document.getElementById('app'), token = location.hash.slice(1), $ = id => document.getElementById(id);
+  const app = document.getElementById('app'), token = location.hash.slice(1), KEEP = 'hod-' + location.hash.slice(1, 13), $ = id => document.getElementById(id);
+  let key = ''; try { key = sessionStorage.getItem(KEEP) || ''; } catch (e) { /* the code is asked again */ }
   const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const call = async (action, data) => {
     let out;
-    try { out = await (await fetch(window.API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ action, token }, data)) })).json(); }
+    try { out = await (await fetch(window.API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ action, token, key }, data)) })).json(); }
     catch (e) { throw new Error('Could not reach the system. Please try again.'); }
-    if (!out.ok) throw new Error(out.error);
+    if (!out.ok) { const e = new Error(out.error); e.kind = out.kind; throw e; }
     return out.data;
   };
   const when = ms => new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(ms));
   const end = (title, text) => { app.innerHTML = `<div class="body"><h1>${esc(title)}</h1><p>${esc(text)}</p></div>`; };
   let v = null;
   const complete = s => s.answer === 'registered' || s.answer === 'inactive';
-  const LABEL = { registered: 'Active, registered', inactive: 'Not active', active: 'Active, choose courses' };
+  const LABEL = { registered: 'Active, registered', inactive: 'Not active', active: 'Active, choose papers' };
   function list() {
     const left = v.students.filter(s => !complete(s)).length;
     app.innerHTML = `<div class="top"><div class="brand"><div>${esc(v.college)}<span>${esc(v.systemName)}</span></div></div><h1>${esc(v.dept)}</h1><div>${v.students.length} student${v.students.length === 1 ? '' : 's'} did not register, semester ${esc(v.semester)}, ${esc(v.session)}</div>
       <div class="sun"><b class="big">${v.open ? left ? left + (left === 1 ? ' student' : ' students') + ' left' : 'All complete' : 'List submitted'}</b><div>${v.open ? 'Last time: <b>' + esc(when(v.until)) + '</b>' : v.status === 'auto' ? 'It was submitted automatically at the last time.' : 'Thank you. Nothing more is needed.'}</div></div></div>
-      <div class="body">${v.open ? '<p>Mark each student as active or not active. An active student must choose courses with you now. After you register a student, it cannot be changed.</p><p class="small">At the last time the list is submitted automatically. Students you have not marked become <b>not active</b>.</p>' : ''}
+      <div class="body">${v.open ? '<p>Mark each student as active or not active. An active student must choose papers with you now. After you register a student, it cannot be changed.</p><p class="small">At the last time the list is submitted automatically. ' + (v.unmarked === 'Not active' ? 'Students you have not marked become <b>not active</b>.' : 'The coordinator decides about students you have not marked.') + '</p>' : ''}
       <div class="rows">${v.students.map((s, i) => `<div class="row"><div><b>${esc(s.name)}</b><br><span class="mute small">${esc(s.enrol)}, ${esc(s.major)}. ${esc(s.why)}</span>${s.answer ? `<br><b class="small" style="color:var(--${complete(s) ? 'ok' : 'bad'})">${LABEL[s.answer]}</b>${s.answer === 'inactive' ? '<span class="small">: ' + esc(s.reason) + '</span>' : ''}` : ''}${s.courses.length ? '<br><span class="small">' + s.courses.map(c => esc(c.title)).join('; ') + '</span>' : ''}</div>${v.open && s.answer !== 'registered' ? `<button class="alt" data-s="${i}">${s.answer ? 'Change' : 'Mark'}</button>` : ''}</div>`).join('')}</div><p class="err" id="err" role="alert"></p></div>
       ${v.open ? `<div class="foot"><button class="go" id="sub" ${left ? 'disabled' : ''}>${left ? left + ' left before you can submit' : 'Submit the list'}</button></div>` : ''}`;
     app.querySelectorAll('[data-s]').forEach(b => { b.onclick = () => one(v.students[+b.dataset.s]); });
-    if ($('sub')) $('sub').onclick = async () => { $('sub').disabled = true; try { v = await call('hodSubmit'); list(); window.scrollTo(0, 0); } catch (e) { $('err').textContent = e.message; $('sub').disabled = false; } };
+    if ($('sub')) $('sub').onclick = async () => { $('sub').disabled = true; try { v = await call('hodSubmit'); list(); window.scrollTo(0, 0); } catch (e) { if (e.kind === 'auth') return codePage(); $('err').textContent = e.message; $('sub').disabled = false; } };
   }
   function one(s) {
     let pick = s.answer === 'active' ? 'active' : '';
@@ -50,35 +51,57 @@
     const send = async (data, id) => {
       $('err').textContent = ''; $(id).disabled = true;
       try { v = await call('hodAnswer', Object.assign({ enrol: s.enrol }, data)); list(); window.scrollTo(0, 0); }
-      catch (e) { $('err').textContent = e.message; $(id).disabled = false; }
+      catch (e) { if (e.kind === 'auth') return codePage(); $('err').textContent = e.message; $(id).disabled = false; }
     };
     const show = () => {
       ['a1', 'a0'].forEach(id => { const me = (id === 'a1') === (pick === 'active') && pick; $(id).setAttribute('aria-pressed', !!me); $(id).style.cssText = me ? 'background:var(--main);color:#fff' : ''; });
       if (pick === 'inactive') {
-        $('more').innerHTML = `<div class="f"><label for="why">Reason</label><select id="why"><option value="">Choose</option>${['Left the course', 'Transferred', 'Long absence', 'Other'].map(x => `<option>${x}</option>`).join('')}</select></div><div class="f"><label for="note">Note (needed for Other)</label><input id="note" maxlength="200"></div>`;
+        $('more').innerHTML = `<div class="f"><label for="why">Reason</label><select id="why"><option value="">Choose</option>${['Left the programme', 'Transferred', 'Long absence', 'Other'].map(x => `<option>${x}</option>`).join('')}</select></div><div class="f"><label for="note">Note (needed for Other)</label><input id="note" maxlength="200"></div>`;
         $('foot').innerHTML = '<button class="go" id="go">Save as not active</button>';
         $('go').onclick = () => { const w = $('why').value, n = $('note').value.trim(); if (!w || (w === 'Other' && !n)) { $('err').textContent = 'Give the reason.'; return; } send({ answer: 'inactive', reason: n ? w + ': ' + n : w }, 'go'); };
       } else if (pick === 'active') {
         const empty = boxes.some(b => !b.o.fixed && !b.o.list.length);
         $('more').innerHTML = boxes.map(b => (b.o.fixed ? `<div class="warn"><b>${esc(b.p.name)}</b><span>${esc(b.o.fixed.title)} (fixed)</span></div>` : `<div class="f"><label for="${b.id}">${esc(b.p.name)}</label><select id="${b.id}"><option value="">Choose</option>${b.o.list.map(c => `<option value="${esc(c.code)}">${esc(c.title)} (${c.left} left)</option>`).join('')}</select></div>`)).join('')
-          + '<div class="f"><label for="mail">Student email, for the result (not required)</label><input id="mail" type="email"></div><p class="small">If the student has not come yet, save as active and choose the courses later.</p>';
-        if (empty) $('err').textContent = 'No seat is left in one part. Ask the coordinator to offer more seats.';
+          + '<div class="f"><label for="mail">Student email, for the result (not required)</label><input id="mail" type="email"></div><label style="display:flex;gap:12px;align-items:start;font-size:15px"><input id="att" type="checkbox" style="width:24px;height:24px;flex:none"><span>I have checked the student\'s ID card, and the student agrees with these papers.</span></label><p class="small">If the student has not come yet, save as active and choose the papers later.</p>';
+        if (empty) $('err').textContent = 'No seat is left in one course. Ask the coordinator to offer more seats.';
         $('foot').innerHTML = '<button class="go" id="go">Register this student</button><button class="alt" id="later">Save as active, choose later</button>';
         $('later').onclick = () => send({ answer: 'active' }, 'later');
         $('go').onclick = () => {
           const courses = {}; let gap = false;
           boxes.forEach(b => { if (b.o.fixed) return; const c = $(b.id).value; if (!c) gap = true; (courses[b.p.code] = courses[b.p.code] || []).push(c); });
-          if (gap) { $('err').textContent = 'Choose a course in every part.'; return; }
-          send({ answer: 'registered', courses, email: $('mail').value.trim() }, 'go');
+          if (gap) { $('err').textContent = 'Choose a paper in every course.'; return; }
+          if (!$('att').checked) { $('err').textContent = 'Tick the box after checking the ID card.'; $('att').focus(); return; }
+          send({ answer: 'registered', attest: true, courses, email: $('mail').value.trim() }, 'go');
         };
       }
     };
     $('a1').onclick = () => { pick = 'active'; $('err').textContent = ''; show(); }; $('a0').onclick = () => { pick = 'inactive'; $('err').textContent = ''; show(); };
     show();
   }
+  function codePage() {
+    key = '';
+    app.innerHTML = `<div class="body"><h1>Confirm that you are the HoD</h1><p id="msg">We send a 6-digit code to the email address where you received this link.</p><div id="cb"></div><p class="err" id="err" role="alert"></p></div><div class="foot"><button class="go" id="snd">Send code</button></div>`;
+    const ask = async () => {
+      $('err').textContent = ''; $('snd').disabled = true;
+      try {
+        const r = await call('hodCode');
+        $('msg').textContent = `A code was sent to ${r.sentTo}. It works for ${r.minutes} minutes.`;
+        $('cb').innerHTML = '<div class="f"><label for="code">Code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="letter-spacing:.3em;font-weight:600"></div><button class="link" id="again">Send a new code</button>';
+        $('again').onclick = ask; $('snd').textContent = 'Open the list'; $('snd').disabled = false; $('code').focus();
+        $('snd').onclick = async () => {
+          const code = $('code').value.trim(); if (!/^\d{6}$/.test(code)) { $('err').textContent = 'Enter the 6 digits.'; return; }
+          $('err').textContent = ''; $('snd').disabled = true;
+          try { const x = await call('hodVerify', { code }); key = x.key; try { sessionStorage.setItem(KEEP, key); } catch (e) { /* works until the page is closed */ } v = x; list(); window.scrollTo(0, 0); }
+          catch (e) { $('err').textContent = e.message; $('snd').disabled = false; }
+        };
+      } catch (e) { $('err').textContent = e.message; $('snd').disabled = false; }
+    };
+    $('snd').onclick = ask;
+  }
   (async () => {
     if (!token) return end('This link is not complete', 'Open the full link from the email.');
-    try { v = await call('hod'); list(); } catch (e) { end('This list cannot be opened', e.message); }
+    if (!key) return codePage();
+    try { v = await call('hod'); list(); } catch (e) { if (e.kind === 'auth') codePage(); else end('This list cannot be opened', e.message); }
   })();
 })();
 </script>
